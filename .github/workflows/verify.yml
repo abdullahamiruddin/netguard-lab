@@ -1,0 +1,44 @@
+name: Verify network policy
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the lab
+        run: |
+          docker compose --profile checks build
+          docker compose up -d --wait
+      - name: Verify host, edge, and operations access
+        shell: bash
+        run: |
+          set +e
+          curl --fail --silent --show-error --retry 5 --retry-connrefused --max-time 4 http://127.0.0.1:8080/health
+          host_status=$?
+          printf '# Network policy verification\n\n' > report.md
+          ops_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q ops)")
+          docker compose run --rm --no-deps -T edge-check --ops-ip "$ops_ip" | tee -a report.md
+          edge_status=$?
+          docker compose run --rm --no-deps -T ops-check | tee -a report.md
+          ops_status=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          test "$host_status" -eq 0 && test "$edge_status" -eq 0 && test "$ops_status" -eq 0
+      - name: Save the network policy report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: network-policy-report
+          path: report.md
+          if-no-files-found: ignore
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop the lab
+        if: always()
+        run: docker compose --profile checks down --remove-orphans
