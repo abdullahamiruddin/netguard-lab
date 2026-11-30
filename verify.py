@@ -38,13 +38,19 @@ def blocked_route():
         return "HTTP 404"
 
 
-def hidden_dns(host):
+def hidden_dns(host, visible_host):
+    # A working local lookup distinguishes a missing cross-network name from a
+    # broken resolver. Docker may return SERVFAIL for names it cannot forward.
+    socket.getaddrinfo(visible_host, None, type=socket.SOCK_STREAM)
     try:
         socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except socket.gaierror as error:
         missing_name = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
         if error.errno in missing_name:
             return "name does not resolve"
+        if error.errno == socket.EAI_AGAIN:
+            socket.getaddrinfo(visible_host, None, type=socket.SOCK_STREAM)
+            return f"name unresolved; local DNS control ({visible_host}) resolved"
         raise
     raise ValueError(f"{host!r} unexpectedly resolves on this network")
 
@@ -69,13 +75,13 @@ CHECKS = {
         ("Gateway serves application health with security headers",
          lambda: health("http://gateway:8080/health", "application", EXPECTED_HEADERS)),
         ("Gateway denies the unconfigured operations route", blocked_route),
-        ("Application DNS name is hidden from edge", lambda: hidden_dns("app")),
-        ("Operations DNS name is hidden from edge", lambda: hidden_dns("ops")),
+        ("Application DNS name is hidden from edge", lambda: hidden_dns("app", "gateway")),
+        ("Operations DNS name is hidden from edge", lambda: hidden_dns("ops", "gateway")),
     ],
     "ops": [
         ("Operations health is reachable on the operations network",
          lambda: health("http://ops:8000/health", "operations")),
-        ("Gateway DNS name is hidden from operations", lambda: hidden_dns("gateway")),
+        ("Gateway DNS name is hidden from operations", lambda: hidden_dns("gateway", "ops")),
     ],
 }
 
