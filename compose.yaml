@@ -1,0 +1,64 @@
+name: netguard-lab
+
+x-python-service: &python-service
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-backend: &backend
+  <<: *python-service
+  command: ["python", "service.py"]
+  healthcheck:
+    test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+    interval: 2s
+    timeout: 3s
+    retries: 10
+
+services:
+  gateway:
+    image: nginx:1.28-alpine
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [edge, app_net]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  app:
+    <<: *backend
+    environment:
+      SERVICE_ROLE: application
+    networks: [app_net]
+
+  ops:
+    <<: *backend
+    environment:
+      SERVICE_ROLE: operations
+    networks: [ops_net]
+
+  edge-check:
+    <<: *python-service
+    entrypoint: ["python", "verify.py", "edge"]
+    networks: [edge]
+    profiles: [checks]
+
+  ops-check:
+    <<: *python-service
+    command: ["python", "verify.py", "ops"]
+    networks: [ops_net]
+    profiles: [checks]
+
+networks:
+  edge: {}
+  app_net:
+    internal: true
+  ops_net:
+    internal: true
